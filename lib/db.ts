@@ -1,37 +1,42 @@
-import { kv } from "@vercel/kv";
+import { Redis } from "@upstash/redis";
 import { Conversation, ResolvedGap, DraftArticle } from "./types";
+
+export const redis = new Redis({
+  url: process.env.KV_REST_API_URL!,
+  token: process.env.KV_REST_API_TOKEN!,
+});
 
 // ── Conversations ──────────────────────────────────────────────
 
 export async function getConversations(): Promise<Conversation[]> {
-  return (await kv.get<Conversation[]>("conversations")) ?? [];
+  return (await redis.get<Conversation[]>("conversations")) ?? [];
 }
 
 export async function addConversation(c: Conversation): Promise<void> {
   const all = await getConversations();
-  await kv.set("conversations", [...all, c]);
+  await redis.set("conversations", [...all, c]);
 }
 
 // ── Resolved Gaps ──────────────────────────────────────────────
 
 export async function getResolvedGaps(): Promise<ResolvedGap[]> {
-  return (await kv.get<ResolvedGap[]>("resolved_gaps")) ?? [];
+  return (await redis.get<ResolvedGap[]>("resolved_gaps")) ?? [];
 }
 
 export async function addResolvedGap(g: ResolvedGap): Promise<void> {
   const all = await getResolvedGaps();
-  await kv.set("resolved_gaps", [...all, g]);
+  await redis.set("resolved_gaps", [...all, g]);
 }
 
 // ── Draft Articles ─────────────────────────────────────────────
 
 export async function getDraftArticles(): Promise<DraftArticle[]> {
-  return (await kv.get<DraftArticle[]>("draft_articles")) ?? [];
+  return (await redis.get<DraftArticle[]>("draft_articles")) ?? [];
 }
 
 export async function addDraftArticle(d: DraftArticle): Promise<void> {
   const all = await getDraftArticles();
-  await kv.set("draft_articles", [...all, d]);
+  await redis.set("draft_articles", [...all, d]);
 }
 
 export async function updateDraftArticle(
@@ -40,7 +45,7 @@ export async function updateDraftArticle(
 ): Promise<void> {
   const all = await getDraftArticles();
   const updated = all.map((d) => (d.id === id ? { ...d, ...updates } : d));
-  await kv.set("draft_articles", updated);
+  await redis.set("draft_articles", updated);
 }
 
 // ── Rate Limiting ─────────────────────────────────────────────
@@ -50,20 +55,20 @@ const RATE_LIMIT_WINDOW = 60 * 60; // 1 hour in seconds
 
 export async function checkRateLimit(): Promise<{ allowed: boolean; remaining: number }> {
   const key = "rate_limit:generate";
-  const current = (await kv.get<number>(key)) ?? 0;
+  const current = (await redis.get<number>(key)) ?? 0;
   if (current >= RATE_LIMIT_MAX) {
     return { allowed: false, remaining: 0 };
   }
-  await kv.set(key, current + 1, { ex: RATE_LIMIT_WINDOW });
+  await redis.set(key, current + 1, { ex: RATE_LIMIT_WINDOW });
   return { allowed: true, remaining: RATE_LIMIT_MAX - current - 1 };
 }
 
 // ── Seed Guard ─────────────────────────────────────────────────
 
 export async function isSeeded(): Promise<boolean> {
-  return (await kv.get<string>("seeded")) === "true";
+  return (await redis.get<string>("seeded")) === "true";
 }
 
 export async function markSeeded(): Promise<void> {
-  await kv.set("seeded", "true");
+  await redis.set("seeded", "true");
 }

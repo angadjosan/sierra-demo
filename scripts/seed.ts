@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { kv } from "@vercel/kv";
+import { redis } from "../lib/db";
 import { isSeeded, markSeeded } from "../lib/db";
 import { Conversation, ResolvedGap } from "../lib/types";
 
@@ -65,9 +65,9 @@ async function seed() {
     resolvedGaps: ResolvedGap[];
   };
 
-  await kv.set("conversations", data.conversations);
-  await kv.set("resolved_gaps", data.resolvedGaps);
-  await kv.set("draft_articles", []);
+  await redis.set("conversations", data.conversations);
+  await redis.set("resolved_gaps", data.resolvedGaps);
+  await redis.set("draft_articles", []);
   await markSeeded();
 
   console.log(
