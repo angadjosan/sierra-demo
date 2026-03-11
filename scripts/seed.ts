@@ -1,8 +1,12 @@
 import { config } from "dotenv";
 config({ path: ".env.local" });
 
+import Anthropic from "@anthropic-ai/sdk";
+import { v4 as uuid } from "uuid";
 import { getRedis } from "../lib/db";
-import { Conversation, ResolvedGap } from "../lib/types";
+import { Conversation, ResolvedGap, DraftArticle } from "../lib/types";
+
+const client = new Anthropic();
 
 // ── All data is SiriusXM ─────────────────────────────────────────
 
@@ -336,19 +340,119 @@ When a subscriber's vehicle is at a dealership or authorized service center for 
   },
 ];
 
+const SYSTEM_PROMPT = `
+You are a knowledge management assistant for an enterprise AI customer service platform.
+Analyze a failed customer support conversation, identify what knowledge the agent was missing,
+and draft a knowledge base article that would have resolved the issue.
+
+You will receive:
+1. A conversation that was escalated to a human (the agent failed)
+2. A library of previously resolved gaps with their knowledge articles — use these as references
+
+Your output must be a JSON object with exactly these fields:
+{
+  "gapSummary": "one sentence — what knowledge was missing",
+  "draft": "full markdown knowledge article (minimum 3 paragraphs)",
+  "similarGapsUsed": ["id1", "id2"],
+  "confidence": "HIGH" | "MEDIUM" | "LOW"
+}
+
+Return only valid JSON. No preamble. No markdown fences.
+`;
+
+async function generateDraft(
+  conversation: Conversation,
+  gaps: ResolvedGap[]
+): Promise<DraftArticle> {
+  console.log(`  Generating draft for ${conversation.id} (${conversation.category})...`);
+
+  const userPrompt = `
+FAILING CONVERSATION:
+${JSON.stringify(conversation.turns, null, 2)}
+
+DETECTED GAP: ${conversation.detectedGap}
+
+RESOLVED GAP LIBRARY:
+${JSON.stringify(
+  gaps.map((g) => ({
+    id: g.id,
+    gapSummary: g.gapSummary,
+    category: g.category,
+    knowledgeArticle: g.knowledgeArticle,
+  })),
+  null,
+  2
+)}
+
+Draft a knowledge article that would have prevented this escalation.
+`;
+
+  const response = await client.messages.create({
+    model: "claude-sonnet-4-6",
+    max_tokens: 4096,
+    system: SYSTEM_PROMPT,
+    messages: [{ role: "user", content: userPrompt }],
+  });
+
+  let raw = response.content[0].type === "text" ? response.content[0].text : "{}";
+  raw = raw.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "");
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    const patched = raw.replace(/,\s*$/, "") + '"}';
+    try {
+      result = JSON.parse(patched);
+    } catch {
+      result = {
+        gapSummary: "Unable to parse AI response",
+        draft: raw,
+        similarGapsUsed: [],
+        confidence: "LOW",
+      };
+    }
+  }
+
+  return {
+    id: uuid(),
+    conversationId: conversation.id,
+    gapSummary: result.gapSummary,
+    draft: result.draft,
+    similarGapsUsed: result.similarGapsUsed,
+    confidence: result.confidence,
+    status: "PENDING",
+    humanEdit: null,
+    createdAt: new Date().toISOString(),
+    resolvedAt: null,
+  };
+}
+
 async function seed() {
   const redis = getRedis();
 
-  // Clear any existing data and reseed
   console.log("Seeding SiriusXM demo data...");
+
+  // Find escalated conversations that don't have a resolved gap (need drafts)
+  const resolvedConversationIds = new Set(resolvedGaps.map((g) => g.conversationId));
+  const needsDraft = conversations.filter(
+    (c) => c.outcome === "ESCALATED" && !resolvedConversationIds.has(c.id)
+  );
+
+  console.log(`Generating ${needsDraft.length} drafts via Claude...`);
+  const draftArticles: DraftArticle[] = [];
+  for (const conv of needsDraft) {
+    const draft = await generateDraft(conv, resolvedGaps);
+    draftArticles.push(draft);
+    console.log(`  ✓ ${conv.id}: ${draft.confidence} confidence`);
+  }
 
   await redis.set("conversations", conversations);
   await redis.set("resolved_gaps", resolvedGaps);
-  await redis.set("draft_articles", []);
+  await redis.set("draft_articles", draftArticles);
   await redis.set("seeded", "true");
 
   console.log(
-    `Seeded ${conversations.length} conversations (${conversations.filter(c => c.outcome === "ESCALATED").length} escalated, ${conversations.filter(c => c.outcome === "RESOLVED").length} resolved) and ${resolvedGaps.length} resolved gaps.`
+    `\nSeeded ${conversations.length} conversations (${conversations.filter((c) => c.outcome === "ESCALATED").length} escalated, ${conversations.filter((c) => c.outcome === "RESOLVED").length} resolved), ${resolvedGaps.length} resolved gaps, and ${draftArticles.length} draft articles.`
   );
 }
 

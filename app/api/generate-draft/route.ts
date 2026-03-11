@@ -62,13 +62,31 @@ Draft a knowledge article that would have prevented this escalation.
 
   const response = await client.messages.create({
     model: "claude-sonnet-4-6",
-    max_tokens: 1000,
+    max_tokens: 4096,
     system: SYSTEM_PROMPT,
     messages: [{ role: "user", content: userPrompt }],
   });
 
-  const raw = response.content[0].type === "text" ? response.content[0].text : "{}";
-  const result = JSON.parse(raw);
+  let raw = response.content[0].type === "text" ? response.content[0].text : "{}";
+  // Strip markdown fences if present
+  raw = raw.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "");
+  let result;
+  try {
+    result = JSON.parse(raw);
+  } catch {
+    // If JSON is truncated, attempt to salvage by closing open strings/braces
+    const patched = raw.replace(/,\s*$/, "") + '"}';
+    try {
+      result = JSON.parse(patched);
+    } catch {
+      result = {
+        gapSummary: "Unable to parse AI response",
+        draft: raw,
+        similarGapsUsed: [],
+        confidence: "LOW",
+      };
+    }
+  }
 
   const draft: DraftArticle = {
     id: uuid(),
