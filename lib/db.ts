@@ -43,6 +43,21 @@ export async function updateDraftArticle(
   await kv.set("draft_articles", updated);
 }
 
+// ── Rate Limiting ─────────────────────────────────────────────
+
+const RATE_LIMIT_MAX = 10; // max Claude calls per window
+const RATE_LIMIT_WINDOW = 60 * 60; // 1 hour in seconds
+
+export async function checkRateLimit(): Promise<{ allowed: boolean; remaining: number }> {
+  const key = "rate_limit:generate";
+  const current = (await kv.get<number>(key)) ?? 0;
+  if (current >= RATE_LIMIT_MAX) {
+    return { allowed: false, remaining: 0 };
+  }
+  await kv.set(key, current + 1, { ex: RATE_LIMIT_WINDOW });
+  return { allowed: true, remaining: RATE_LIMIT_MAX - current - 1 };
+}
+
 // ── Seed Guard ─────────────────────────────────────────────────
 
 export async function isSeeded(): Promise<boolean> {

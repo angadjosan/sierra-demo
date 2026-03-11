@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { v4 as uuid } from "uuid";
-import { getResolvedGaps, addDraftArticle } from "@/lib/db";
+import { getResolvedGaps, addDraftArticle, checkRateLimit } from "@/lib/db";
 import { Conversation, DraftArticle } from "@/lib/types";
 
 const client = new Anthropic();
@@ -27,6 +27,14 @@ Return only valid JSON. No preamble. No markdown fences.
 `;
 
 export async function POST(req: NextRequest) {
+  const { allowed, remaining } = await checkRateLimit();
+  if (!allowed) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded. Max 10 drafts per hour." },
+      { status: 429, headers: { "X-RateLimit-Remaining": "0" } }
+    );
+  }
+
   const { conversation } = (await req.json()) as { conversation: Conversation };
 
   const resolvedGaps = await getResolvedGaps();
